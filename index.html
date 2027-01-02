@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex,nofollow">
+<title>Manager</title><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon2.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Manager"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="theme-color" content="#0e0f12">
+<style>*{box-sizing:border-box}html{background:#0e0f12;color:#f4f7fb;font:17px/1.55 -apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;word-break:keep-all}body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:max(24px,env(safe-area-inset-top)) 24px max(24px,env(safe-area-inset-bottom))}main{width:min(100%,380px);text-align:center}img{width:108px;height:108px;border-radius:24px}h1{font-size:26px;margin:14px 0 6px}p{color:#bcc8da;margin:0 0 18px}ol{text-align:left;padding-left:1.4em;margin:0 0 20px}li{margin:6px 0}input,button{font:inherit;width:100%;min-height:52px;border-radius:12px;border:1px solid #33445f;padding:8px 14px}input{background:#0d1833;color:inherit;text-align:center;letter-spacing:.04em}button{background:#2fbf7a;border:0;color:#04130c;font-weight:700;margin-top:10px}button.t{background:none;color:#bcc8da;font-weight:400;font-size:15px}progress{width:100%;height:12px;accent-color:#2fbf7a}[hidden]{display:none!important}#m{min-height:1.6em;margin-top:12px}</style></head>
+<body><main><img src="icon2.png" alt=""><h1>Manager</h1>
+<section id="add" hidden><p>홈 화면에 추가하면 앱처럼 열립니다.</p><ol><li>Safari의 <b>공유</b> 단추를 눌러 주세요.</li><li><b>홈 화면에 추가</b>를 골라 주세요. '웹 앱으로 열기'는 켜 두세요.</li><li>홈 화면에 생긴 아이콘으로 열어 주세요.</li></ol><button class="t" id="here">이 브라우저에서 그냥 열기</button></section>
+<form id="pw" hidden><p>처음 한 번만 비밀번호를 넣어 주세요.</p><input id="p" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="비밀번호" placeholder="비밀번호"><button>열기</button></form>
+<section id="dl" hidden><p>게임을 받고 있습니다. 끝날 때까지 화면을 켜 두세요.</p><progress id="g" max="1" value="0"></progress></section><button id="again" hidden>다시 하기</button><p id="m" role="status"></p></main>
+<script>// 껍데기, 게임, 서비스 워커가 같이 쓴다: 기기 안 보관함, 잠금 풀기, 내려받기
+// const가 아닌 까닭: 껍데기가 게임을 직접 열 때 같은 창에서 한 번 더 읽힌다
+var FMW = (() => {
+  const db = () => new Promise((ok, no) => { const r = indexedDB.open('fmweb', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+  const tx = async (mode, f) => { const d = await db(); try { return await new Promise((ok, no) => { const t = d.transaction('kv', mode), q = f(t.objectStore('kv')); t.oncomplete = () => ok(q && q.result); t.onerror = t.onabort = () => no(t.error); }); } finally { d.close(); } };
+  const get = k => tx('readonly', s => s.get(k)), set = (k, v) => tx('readwrite', s => s.put(v, k)), del = k => tx('readwrite', s => s.delete(k)), box = () => caches.open('fmweb'), at = h => new URL('x/' + h, BASE).href;
+  // 서비스 워커도 읽는 두 가지(파일 목록, 열쇠)는 파일과 같은 보관함에 글자로 둔다. 아이폰의 서비스 워커는 IndexedDB에 넣은 CryptoKey를 꺼내지 못한다(WebKit 183167)
+  const note = k => new URL('note/' + k, BASE).href, load = async k => { const r = await (await box()).match(note(k)); return r ? r.json() : null; }, keep = async (k, v) => (await box()).put(note(k), new Response(JSON.stringify(v)));
+  const bring = raw => crypto.subtle.importKey('raw', b64(raw), 'AES-GCM', false, ['decrypt']);
+  const BASE = self.registration ? registration.scope : new URL('./', location.href).href, b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const open = async (key, buf) => { const a = new Uint8Array(buf); return crypto.subtle.decrypt({ name: 'AES-GCM', iv: a.subarray(0, 12) }, key, a.subarray(12)); };
+  const list = async () => { const r = await fetch(new URL('list.json?t=' + Date.now(), BASE), { cache: 'no-store' }); if (!r.ok) throw new Error('목록 ' + r.status); return r.json(); };
+  // 비밀번호로 열쇠를 만들어 둔다. 틀리면 false
+  async function unlock(pass, L) {
+    const raw = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass.toLowerCase().replace(/[^a-z0-9]/g, '')), 'PBKDF2', false, ['deriveBits']);
+    const bits = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: b64(L.salt), iterations: L.iter }, raw, 256))));
+    try { await open(await bring(bits), b64(L.check)); } catch (e) { return false; } await keep('key', bits); return true;
+  }
+  // 아직 없는 파일만 받는다. first면 게임을 켜는 데 필요한 것만
+  async function pull(L, first, tell) {
+    const c = await box(), F = Object.entries(L.files).filter(([n]) => !first || !/^(packs|cut)\//.test(n)), miss = []; let done = 0; const all = F.reduce((n, f) => n + f[1][1], 0);
+    for (const [, [h, n]] of F) if (await c.match(at(h))) done += n; else miss.push([h, n]); if (tell) tell(done, all);
+    const run = async () => { for (let m; (m = miss.shift());) { const r = await fetch(at(m[0])); if (!r.ok) throw new Error('파일 ' + r.status); const b = await r.arrayBuffer(); if (b.byteLength !== m[1]) throw new Error('덜 받음'); await c.put(at(m[0]), new Response(b)); done += m[1]; if (tell) tell(done, all); } };
+    await Promise.all([run(), run(), run(), run()]);
+  }
+  async function tidy(L) { const c = await box(), want = new Set(Object.values(L.files).map(f => at(f[0]))); for (const r of await c.keys()) if (r.url.includes('/x/') && !want.has(r.url)) await c.delete(r); }
+  // 이름 → 풀어낸 내용. 기기에 있으면 그것을, 없으면 받아서
+  async function read(name, saved) {
+    const L = await load('list'), raw = await load('key'), f = L && L.files[name]; if (!f || !raw) return null; const key = await bring(raw), c = await box(); let r = await c.match(at(f[0]));
+    if (!r) { if (saved) return null; r = await fetch(at(f[0])); if (!r.ok) return null; await c.put(at(f[0]), r.clone()); }
+    return new Response(new Blob([await open(key, await r.arrayBuffer())]).stream().pipeThrough(new DecompressionStream('gzip')));
+  }
+  return { get, set, del, load, keep, box, list, unlock, pull, tidy, read };
+})();
+</script><script>
+(() => {
+const $ = i => document.getElementById(i), only = i => { for (const k of ['add', 'pw', 'dl', 'again']) $(k).hidden = k !== i; }, say = t => { $('m').textContent = t || ''; };
+async function openHere(why) { const r = await FMW.read('index.html', true); if (!r) throw new Error(why); const t = await r.text(); window.FMWHY = why; document.open(); document.write(t); document.close(); }
+async function start() {
+  try {
+    say(); const sw = navigator.serviceWorker; if (!sw) { say('이 브라우저에서는 열 수 없습니다. iPhone의 Safari로 열어 주세요.'); return; } const reg = await sw.register('sw.js'); let L = await FMW.load('list'); const key = await FMW.load('key');
+    if (!key) { only('pw'); $('p').focus(); return; }
+    only('dl'); try { L = await FMW.list(); } catch (e) { if (!L) throw e; }
+    await FMW.pull(L, true, (a, b) => { $('g').value = a / b; say(`${Math.round(a / 1e6)} / ${Math.round(b / 1e6)}MB`); }); await FMW.keep('list', L);
+    await sw.ready; const nw = reg.installing || reg.waiting; if (nw && reg.active !== nw) await Promise.race([new Promise(r => nw.addEventListener('statechange', () => { if (nw.state === 'activated') r(); })), new Promise(r => setTimeout(r, 5000))]);
+    if (!sw.controller) await Promise.race([new Promise(r => sw.addEventListener('controllerchange', r, { once: true })), new Promise(r => setTimeout(r, 3000))]);
+    // 서비스 워커가 게임을 못 풀면(기기마다 다를 수 있다) 이 화면이 직접 풀어서 연다. 이때는 얼굴이 안 나올 수 있다
+    const why = await fetch('why', { cache: 'no-store' }).then(r => r.ok ? r.text() : '워커 없음 ' + r.status, e => e.message), n = +(sessionStorage.fmTry || 0);
+    if (why !== 'ok' || n > 1) { sessionStorage.fmTry = 0; await openHere(why === 'ok' ? '넘어가지 못함' : why); return; } sessionStorage.fmTry = n + 1; location.replace('./');
+  } catch (e) { only('again'); say(navigator.onLine === false ? '인터넷을 연결하고 다시 해 주세요.' : '받지 못했습니다. 다시 해 주세요. (' + e.message + ')'); }
+}
+$('pw').onsubmit = async e => { e.preventDefault(); say('확인하는 중…'); try { const k = await FMW.unlock($('p').value, await FMW.list()); if (k) start(); else say('비밀번호가 다릅니다. 다시 확인해 주세요.'); } catch (x) { say('인터넷을 연결하고 다시 해 주세요.'); } };
+$('again').onclick = start; $('here').onclick = start;
+(async () => { const app = navigator.standalone || matchMedia('(display-mode: standalone)').matches; if (app || await FMW.load('key').catch(() => 0)) start(); else only('add'); })();
+})();
+</script></body></html>
